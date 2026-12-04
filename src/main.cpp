@@ -246,7 +246,9 @@ void drawLive(App& app, int fbH, float x0, float y0, float x1, float y1, double 
         const float x = xOf(sec);
         gfx::line(x, y0, x, y1, rgba(0xFFFFFF, 18), 1);
         const std::string lab = std::to_string(sec) + "s";
-        gfx::text(x - gfx::textWidth(lab, ts) / 2, y1 + 3 * s, lab, kDim, ts);
+        // Keep the label inside the plot's width: at the left edge it would run into "Hz".
+        const float lw = gfx::textWidth(lab, ts);
+        gfx::text(std::clamp(x - lw / 2, x0, x1 - lw), y1 + 3 * s, lab, kDim, ts);
     }
 
     scissor(fbH, x0, y0, w, h);
