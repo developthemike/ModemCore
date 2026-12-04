@@ -686,7 +686,9 @@ void onKey(GLFWwindow* win, int key, int, int action, int) {
             p.setPaused(false);
             break;
         case GLFW_KEY_LEFT: seekFrom(p, std::max(0.0, pos - 2.0)); break;
-        case GLFW_KEY_RIGHT: p.seek(pos + 2.0); break;
+        case GLFW_KEY_RIGHT:
+            if (!p.finished()) p.seek(pos + 2.0);  // at the end there is nowhere to go
+            break;
         case GLFW_KEY_UP: app->liveSpan = std::max(2.0, app->liveSpan / 1.25); break;
         case GLFW_KEY_DOWN: app->liveSpan = std::min(20.0, app->liveSpan * 1.25); break;
         case GLFW_KEY_M: p.setMuted(!p.muted()); break;
@@ -791,7 +793,12 @@ int parseArgs(int argc, char** argv, Options& o) {
             const char* sec = value();
             const char* file = sec ? value() : nullptr;
             if (!file) return 2;
-            o.snapAt = std::atof(sec);
+            char* end = nullptr;
+            o.snapAt = std::strtod(sec, &end);
+            if (end == sec || *end || !(o.snapAt >= 0)) {
+                std::fprintf(stderr, "--snapshot expects a time in seconds (0 or more) and a file name\n");
+                return 2;
+            }
             o.snapFile = file;
         } else {
             std::fprintf(stderr, "Unknown option: %s (try --help)\n", a.c_str());
