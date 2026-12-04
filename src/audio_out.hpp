@@ -1,8 +1,9 @@
 // Audio playback on a background thread.
 //
-// PulseAudio (libpulse-simple) or ALSA (libasound) is loaded at run time with dlopen, so no audio
-// development headers are needed to build. If neither is available, playback runs silently on the
-// system clock so the visualisation still works.
+// macOS uses CoreAudio (the default output AudioUnit). On Linux, PulseAudio (libpulse-simple) or
+// ALSA (libasound) is loaded at run time with dlopen, so no audio development headers are needed
+// to build. If no backend is available, playback runs silently on the system clock so the
+// visualisation still works.
 #pragma once
 
 #include <atomic>

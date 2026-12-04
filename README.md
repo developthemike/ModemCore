@@ -12,17 +12,19 @@ spectrogram, annotated with each signal as it happens.
 
 ## Build
 
-Needs a C++17 compiler, CMake, GLFW 3.3+ and OpenGL:
+Needs a C++17 compiler, CMake, GLFW 3.3+ and OpenGL. It runs on Linux and macOS.
 
 ```sh
 sudo apt install build-essential cmake libglfw3-dev libgl-dev   # Debian/Ubuntu
+brew install cmake glfw                                         # macOS (with Xcode command line tools)
 cmake -S . -B build
 cmake --build build -j
 ```
 
-No audio development packages are needed. PulseAudio (`libpulse-simple.so.0`, which also works
-with PipeWire) or ALSA (`libasound.so.2`) is loaded at run time. If neither is available, the
-visuals still run in real time without sound.
+No audio development packages are needed. On macOS, sound goes through CoreAudio to the default
+output device. On Linux, PulseAudio (`libpulse-simple.so.0`, which also works with PipeWire) or
+ALSA (`libasound.so.2`) is loaded at run time. If no audio backend is available, the visuals
+still run in real time without sound.
 
 ## Run
 
@@ -43,7 +45,7 @@ visuals still run in real time without sound.
 | Mouse | click or drag on the whole-call timeline to seek |
 | Esc / Q | quit |
 
-Set `MODEM56K_AUDIO=pulse` or `MODEM56K_AUDIO=alsa` to force an audio backend.
+Set `MODEM56K_AUDIO` to `coreaudio`, `pulse` or `alsa` to force an audio backend.
 
 ## What's on screen
 

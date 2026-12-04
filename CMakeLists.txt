@@ -20,5 +20,8 @@ add_executable(modem56k
   src/dsp.cpp
 )
 target_compile_options(modem56k PRIVATE -Wall -Wextra)
-# Audio libraries (PulseAudio / ALSA) are loaded at run time with dlopen.
+# Linux audio libraries (PulseAudio / ALSA) are loaded at run time with dlopen; macOS links CoreAudio.
 target_link_libraries(modem56k PRIVATE glfw OpenGL::GL Threads::Threads ${CMAKE_DL_LIBS})
+if(APPLE)
+  target_link_libraries(modem56k PRIVATE "-framework AudioToolbox" "-framework AudioUnit" "-framework CoreAudio")
+endif()

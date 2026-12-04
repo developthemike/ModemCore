@@ -742,6 +742,8 @@ void usage(const char* argv0) {
         "      --size WxH          window size in pixels\n"
         "      --snapshot SEC FILE render the screen at SEC seconds to a PNG and exit\n"
         "  -h, --help              show this help\n\n"
+        "Audio: CoreAudio on macOS; PulseAudio or ALSA on Linux. Set MODEM56K_AUDIO to coreaudio,\n"
+        "       pulse or alsa to force one.\n\n"
         "Keys: SPACE pause/resume, R restart, LEFT/RIGHT seek 2 s, UP/DOWN zoom the live view,\n"
         "      M mute, ESC quit. Click or drag on the whole-call timeline to seek.\n",
         argv0);
