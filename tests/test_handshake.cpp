@@ -115,6 +115,17 @@ TEST(speaker_mutes_at_connect) {
     CHECK(speakerPeak == 0.0);    // ...but the speaker is off (ATM1)
 }
 
+TEST(speaker_always_on_plays_the_line_unmuted) {
+    CallOptions atm2;
+    atm2.speakerAlwaysOn = true;
+    const Handshake on = synthesizeHandshake("5550199", atm2);
+    const Handshake& off = defaultCall();
+    CHECK(on.line == off.line);  // the setting changes what is heard, not what is on the wire
+    CHECK(on.speaker == on.line);
+    CHECK(on.log.front().text == "ATM2DT5550199");
+    CHECK(on.segments.size() == off.segments.size() && on.log.size() == off.log.size());
+}
+
 TEST(phases_tile_the_whole_call) {
     const Handshake& hs = defaultCall();
     CHECK(hs.phases.size() == 9);

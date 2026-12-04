@@ -34,7 +34,7 @@ struct LogLine {
 struct Handshake {
     int sampleRate = 8000;
     std::vector<float> line;     // signal on the wire, both directions, as heard at the caller
-    std::vector<float> speaker;  // `line` with the modem's speaker muting (ATM1) applied
+    std::vector<float> speaker;  // `line` as the modem's speaker plays it (muted at CONNECT unless ATM2)
     std::vector<Segment> segments;
     std::vector<Phase> phases;
     std::vector<LogLine> log;
@@ -47,8 +47,14 @@ struct Handshake {
 // Anything else, such as the punctuation in "555-0199", is dropped.
 std::string dialString(const std::string& number);
 
+struct CallOptions {
+    // The modem's speaker setting. false is the usual ATM1: the speaker goes quiet at CONNECT.
+    // true is ATM2: it stays on, so the data-mode hiss on the line is audible too.
+    bool speakerAlwaysOn = false;
+};
+
 // Builds the whole handshake, dialing dialString(number).
-Handshake synthesizeHandshake(const std::string& number);
+Handshake synthesizeHandshake(const std::string& number, const CallOptions& options = {});
 
 // 16-bit mono PCM WAV.
 bool writeWav(const std::string& path, const std::vector<float>& samples, int rate);

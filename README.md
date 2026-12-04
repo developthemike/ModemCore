@@ -45,6 +45,7 @@ which are demodulated back out of the audio and compared with the octets shown i
 ./build/modem56k -n 1,5550142            # your own number (',' = 2 s pause)
 ./build/modem56k --loop --volume 40      # keep replaying, quieter
 ./build/modem56k --wav handshake.wav --no-gui   # export audio only
+./build/modem56k --speaker-on            # ATM2: keep the speaker on after CONNECT
 ./build/modem56k --snapshot 9.6 frame.png       # render one frame to PNG
 ```
 
@@ -84,7 +85,7 @@ Set `MODEM56K_AUDIO` to `coreaudio`, `pulse` or `alsa` to force an audio backend
 | Phase 2 | "ding-dong" then bongs | INFO0 (600 bit/s DPSK on 1200/2400 Hz), tones A/B for round-trip delay, L1/L2 line probes (21 tones, 150 Hz apart) |
 | Phase 3 | tone, hiss, buzzy stepped tones | PCM training from the ISP (Sd, TRN1d, Jd), V.34 upstream training (S, PP, TRN), DIL level sweep |
 | Phase 4 | hiss | Parameter exchange (MP, CP), then E/B1 and data mode |
-| Connected | silence | Speaker muted (ATM1). The spectrogram still shows the data on the line |
+| Connected | silence | Speaker muted (ATM1). The spectrogram still shows the data on the line. `--speaker-on` (ATM2) lets you hear it |
 
 ## How accurate is it?
 

@@ -756,7 +756,7 @@ constexpr int kMinWidth = 960, kMinHeight = 600;
 struct Options {
     std::string number = "5550199";
     std::string wav;
-    bool mute = false, loop = false, noAudio = false, noGui = false;
+    bool mute = false, loop = false, speakerOn = false, noAudio = false, noGui = false;
     int volume = 100;  // percent
     double snapAt = -1;
     std::string snapFile;
@@ -769,6 +769,8 @@ void usage(const char* argv0) {
         "Synthesises, plays and visualises a 56K (V.90) dial-up modem handshake.\n\n"
         "  -n, --number DIGITS     number to dial (0-9 * # A-D; ',' pauses 2 s). Default 5550199\n"
         "  -w, --wav FILE          also write the speaker audio to a 16-bit WAV file\n"
+        "  -s, --speaker-on        keep the speaker on after CONNECT (ATM2), so the data on the\n"
+        "                          line is heard, and written by --wav, as well\n"
         "  -m, --mute              start with the sound muted\n"
         "  -v, --volume PERCENT    playback volume, 0-100. Default 100\n"
         "  -l, --loop              start over when the call ends, until you quit\n"
@@ -808,6 +810,8 @@ int parseArgs(int argc, char** argv, Options& o) {
             o.wav = v;
         } else if (a == "-m" || a == "--mute") {
             o.mute = true;
+        } else if (a == "-s" || a == "--speaker-on") {
+            o.speakerOn = true;
         } else if (a == "-l" || a == "--loop") {
             o.loop = true;
         } else if (a == "-v" || a == "--volume") {
@@ -884,7 +888,9 @@ int main(int argc, char** argv) {
     }
 
     App app;
-    app.hs = synthesizeHandshake(opt.number);
+    CallOptions call;
+    call.speakerAlwaysOn = opt.speakerOn;
+    app.hs = synthesizeHandshake(opt.number, call);
     std::printf("ATDT%s: synthesised %.1f s of V.90 handshake (CONNECT at %.1f s).\n", dial.c_str(),
                 app.hs.duration(), app.hs.connectTime);
     if (!opt.wav.empty()) {

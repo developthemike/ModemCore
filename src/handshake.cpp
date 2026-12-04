@@ -426,14 +426,14 @@ std::string dialString(const std::string& number) {
     return out;
 }
 
-Handshake synthesizeHandshake(const std::string& rawNumber) {
+Handshake synthesizeHandshake(const std::string& rawNumber, const CallOptions& options) {
     const std::string number = dialString(rawNumber);
     Builder B;
     const Party N = Party::Network, C = Party::Caller, A = Party::Answer;
     const double oneWay = 0.012;  // one-way delay through the network + detector latency (s)
 
     // ---- Off-hook and dial tone ---------------------------------------------------------------
-    B.log(0.0, C, "ATDT" + number);
+    B.log(0.0, C, (options.speakerAlwaysOn ? "ATM2DT" : "ATDT") + number);
     B.click(N, 0.02, 0.45);
     B.log(0.02, N, "Off-hook: loop current flows");
     const double dialToneT0 = 0.10, dialT0 = 1.50;
@@ -751,14 +751,18 @@ Handshake synthesizeHandshake(const std::string& rawNumber) {
     B.log(isp4End, A, "E / B1d  entering data mode");
     B.log(connectT, C, "CONNECT 50666/ARQ/V90/LAPM/V42BIS");
     B.log(connectT + 0.001, N, "Down 50,666 bit/s V.90 | Up 31,200 bit/s V.34");
-    B.log(connectT + 0.040, C, "Speaker off (ATM1). PPP starts.");
+    B.log(connectT + 0.040, C,
+          options.speakerAlwaysOn ? "Speaker stays on (ATM2). PPP starts." : "Speaker off (ATM1). PPP starts.");
     B.phase(p4, connectT, "PHASE 4: FINAL TRAINING",
             "Final training. The modems swap modulation and constellation parameters (MP, CP), then send E and "
             "B1 to switch into data mode.",
             kColPhase4);
     B.phase(connectT, endT, "CONNECTED",
-            "CONNECT. The modem mutes its speaker (ATM1). The line still carries scrambled data in both "
-            "directions; that is the white noise in the spectrogram.",
+            options.speakerAlwaysOn
+                ? "CONNECT. With ATM2 the speaker stays on, so you hear what a modem normally hides: scrambled "
+                  "data in both directions, which is white noise."
+                : "CONNECT. The modem mutes its speaker (ATM1). The line still carries scrambled data in both "
+                  "directions; that is the white noise in the spectrogram.",
             kColData);
     B.hs.connectTime = connectT;
 
@@ -784,7 +788,7 @@ Handshake synthesizeHandshake(const std::string& rawNumber) {
     for (float& v : line) v *= gain;
 
     std::vector<float> speaker(line);
-    for (size_t i = 0; i < total; ++i) {
+    for (size_t i = 0; i < total && !options.speakerAlwaysOn; ++i) {
         const double ts = double(i) / kFs;
         speaker[i] *= float(1.0 - dsp::smoothStep((ts - connectT) / 0.040));
     }
