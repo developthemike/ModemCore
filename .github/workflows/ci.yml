@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake libglfw3-dev libgl-dev xvfb libgl1-mesa-dri
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install glfw
+
+      # Windows needs nothing installed: CMake downloads and builds GLFW there.
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=${{ runner.os == 'Windows' && 'OFF' || 'ON' }}
+
+      - name: Build
+        run: cmake --build build --config Release -j 4
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Install
+        run: cmake --install build --config Release --prefix install
+
+      - name: Export the handshake as a WAV
+        run: install/bin/modem56k --wav handshake.wav --no-gui
+
+      - name: Render a frame (Linux, software OpenGL)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a install/bin/modem56k --snapshot 9.6 frame.png
+
+      - name: Upload the rendered frame
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frame
+          path: frame.png

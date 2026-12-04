@@ -7,13 +7,24 @@
 #define GL_SILENCE_DEPRECATION
 #include <GLFW/glfw3.h>
 
+// The OpenGL header that ships with Windows stops at version 1.1.
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
+#ifndef GL_GENERATE_MIPMAP
+#define GL_GENERATE_MIPMAP 0x8191
+#endif
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "audio_out.hpp"
@@ -175,6 +186,7 @@ struct App {
     float ovX0 = 0, ovX1 = 0, ovY0 = 0, ovY1 = 0;
     bool dragging = false;
     double dragT = -1;
+    std::string lastFrame;  // what the previous frame showed; see renderWindow
 };
 
 struct Rect {
@@ -234,7 +246,9 @@ void drawLive(App& app, int fbH, float x0, float y0, float x1, float y1, double 
         const float x = xOf(sec);
         gfx::line(x, y0, x, y1, rgba(0xFFFFFF, 18), 1);
         const std::string lab = std::to_string(sec) + "s";
-        gfx::text(x - gfx::textWidth(lab, ts) / 2, y1 + 3 * s, lab, kDim, ts);
+        // Keep the label inside the plot's width: at the left edge it would run into "Hz".
+        const float lw = gfx::textWidth(lab, ts);
+        gfx::text(std::clamp(x - lw / 2, x0, x1 - lw), y1 + 3 * s, lab, kDim, ts);
     }
 
     scissor(fbH, x0, y0, w, h);
@@ -458,6 +472,7 @@ void drawNow(const App& app, int fbH, float x, float y, float w, float h, double
     for (Party p : {Party::Caller, Party::Answer, Party::Network}) {
         const Segment* sg = activeSegment(hs, p, t);
         if (!sg && p == Party::Network) continue;
+        if (!sg && p == Party::Answer && !hs.connected()) continue;  // no modem ever answers this call
         Block b{p, sg, std::string(partyTag(p)) + ": " + (sg ? sg->name : ""), {}};
         b.lines = sg ? gfx::wrap(std::string(b.head.size(), '#') + "  " + sg->info, maxChars)
                      : std::vector<std::string>{std::string(b.head.size(), '#')};
@@ -490,7 +505,10 @@ void drawNow(const App& app, int fbH, float x, float y, float w, float h, double
                 if (b.sg) {
                     xx = gfx::text(xx, yy, b.sg->name, rgba(0xFFFFFF), ts);
                 } else {
-                    gfx::text(xx, yy, t >= hs.connectTime ? "sending data" : "listening", kFaint, ts);
+                    const char* idle = hs.connected() && t >= hs.connectTime ? "sending data"
+                                       : hs.hangupTime >= 0 && t >= hs.hangupTime ? "on-hook"
+                                                                                  : "listening";
+                    gfx::text(xx, yy, idle, kFaint, ts);
                 }
                 body = body.substr(std::min(body.size(), b.head.size()));
             }
@@ -566,11 +584,14 @@ void drawFrame(App& app, int W, int H, double t) {
     gfx::rect(0, 0, float(W), headH, kPanel);
     gfx::rect(0, headH - s, float(W), s, kBorder);
     const float hx = gfx::text(pad, pad - 2 * s, "56K DIAL-UP HANDSHAKE", kText, 3 * s);
-    const std::string subtitle = "ITU-T V.8 / V.34 / V.90  -  caller dials an ISP";
+    const std::string subtitle = hs.connected() ? "ITU-T V.8 / V.34 / V.90  -  caller dials an ISP"
+                                                : "caller dials an ISP  -  " + hs.result;
 
     const bool paused = app.player ? app.player->paused() : true;
     const bool ended = app.player && app.player->finished() && t >= D - 0.05;
-    std::string status = app.snapshot ? "SNAPSHOT" : ended ? "CONNECTED - END" : paused ? "PAUSED" : "PLAYING";
+    // "CONNECTED", "BUSY" or "NO ANSWER": the result code without its parameters.
+    const std::string outcome = hs.connected() ? "CONNECTED" : hs.result;
+    std::string status = app.snapshot ? "SNAPSHOT" : ended ? outcome + " - END" : paused ? "PAUSED" : "PLAYING";
     char clock[64];
     std::snprintf(clock, sizeof clock, "%05.2f / %05.2f s", t, D);
     const float cwid = gfx::textWidth(clock, ts), swid = gfx::textWidth(status, ts);
@@ -592,7 +613,11 @@ void drawFrame(App& app, int W, int H, double t) {
         glVertex2f(gx, gy + 14 * s);
         glEnd();
     }
-    if (app.player && app.player->muted()) gfx::text(sx - 18 * s - gfx::textWidth("MUTED  ", ts) - 8 * s, cy, "MUTED", kAnswer, ts);
+    if (app.player) {
+        std::string flags = app.player->looping() ? "LOOP" : "";
+        if (app.player->muted()) flags += flags.empty() ? "MUTED" : "  MUTED";
+        if (!flags.empty()) gfx::text(sx - 18 * s - gfx::textWidth(flags, ts) - 20 * s, cy, flags, kAnswer, ts);
+    }
 
     // ---- Layout
     const float axisW = gfx::textWidth("CALLER", ts) + 14 * s;
@@ -602,8 +627,8 @@ void drawFrame(App& app, int W, int H, double t) {
 
     // Live spectrogram
     gfx::text(x0, y, "LIVE SPECTROGRAM", kText, ts);
-    std::string liveSub = fmt("  last %.0f s, 0-4000 Hz, newest at right", app.liveSpan);
-    gfx::text(x0 + gfx::textWidth("LIVE SPECTROGRAM", ts), y, liveSub, kDim, ts);
+    const std::string liveSub = fmt("  last %.0f s, 0-4000 Hz, newest at right", app.liveSpan);
+    const float liveSubEnd = x0 + gfx::textWidth("LIVE SPECTROGRAM" + liveSub, ts);
     {
         float lx = x1;
         for (auto [p, name] : {std::pair{Party::Network, "LINE"}, std::pair{Party::Answer, "ISP"},
@@ -614,6 +639,8 @@ void drawFrame(App& app, int W, int H, double t) {
             gfx::rect(lx, y + 1 * s, 4 * ts, 4 * ts, partyColor(p));
             lx -= 4 * ts;
         }
+        // The subtitle gives way to the legend in a narrow window.
+        if (liveSubEnd < lx) gfx::text(x0 + gfx::textWidth("LIVE SPECTROGRAM", ts), y, liveSub, kDim, ts);
     }
     y += 11 * ts;
     // Everything below the live view has a fixed height except the bottom panels, which get
@@ -644,11 +671,21 @@ void drawFrame(App& app, int W, int H, double t) {
 
     // ---- Footer
     const float fy = float(H) - footH + 2 * s;
-    gfx::text(pad, fy, "SPACE pause  R restart  LEFT/RIGHT seek  UP/DOWN zoom  M mute  ESC quit", kFaint, ts);
+    float keysRoom = float(W) - 2 * pad;
     if (app.player) {
-        const std::string a = "audio: " + app.player->backendName() + ", 8 kHz";
+        const std::string a = "audio: " + app.player->backendName() +
+                              fmt(", vol %.0f%%", std::round(app.player->volume() * 100.0f));
         gfx::text(float(W) - pad - gfx::textWidth(a, ts), fy, a, kFaint, ts);
+        keysRoom -= gfx::textWidth(a, ts) + 4 * ts;
     }
+    // The longest key summary that fits beside the audio status.
+    for (const char* keys : {"SPACE pause  R restart  L loop  LEFT/RIGHT seek  UP/DOWN zoom  M mute  -/+ volume  ESC quit",
+                             "SPACE pause  R restart  L loop  ARROWS seek/zoom  M mute  -/+ vol  ESC quit",
+                             "SPACE  R  L loop  ARROWS  M mute  -/+ vol  ESC", "SPACE R L ARROWS M -/+ ESC"})
+        if (gfx::textWidth(keys, ts) <= keysRoom) {
+            gfx::text(pad, fy, keys, kFaint, ts);
+            break;
+        }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -683,10 +720,20 @@ void onKey(GLFWwindow* win, int key, int, int action, int) {
             p.setPaused(false);
             break;
         case GLFW_KEY_LEFT: seekFrom(p, std::max(0.0, pos - 2.0)); break;
-        case GLFW_KEY_RIGHT: p.seek(pos + 2.0); break;
+        case GLFW_KEY_RIGHT:
+            if (!p.finished()) p.seek(pos + 2.0);  // at the end there is nowhere to go
+            break;
         case GLFW_KEY_UP: app->liveSpan = std::max(2.0, app->liveSpan / 1.25); break;
         case GLFW_KEY_DOWN: app->liveSpan = std::min(20.0, app->liveSpan * 1.25); break;
         case GLFW_KEY_M: p.setMuted(!p.muted()); break;
+        case GLFW_KEY_L: p.setLooping(!p.looping()); break;
+        case GLFW_KEY_MINUS:
+        case GLFW_KEY_KP_SUBTRACT: p.setVolume(std::round(p.volume() * 10.0f - 1.0f) / 10.0f); break;
+        case GLFW_KEY_EQUAL:  // the key that carries '+' on a US layout
+        case GLFW_KEY_KP_ADD:
+            p.setVolume(std::round(p.volume() * 10.0f + 1.0f) / 10.0f);
+            p.setMuted(false);
+            break;
         default: break;
     }
 }
@@ -721,10 +768,15 @@ void onMouse(GLFWwindow* win, int button, int action, int) {
 // ---------------------------------------------------------------------------------------------
 // Command line
 // ---------------------------------------------------------------------------------------------
+// The layout needs about this much room (in units of the UI scale) before panels start to collide.
+constexpr int kMinWidth = 960, kMinHeight = 600;
+
 struct Options {
     std::string number = "5550199";
     std::string wav;
-    bool mute = false, noAudio = false, noGui = false;
+    bool mute = false, loop = false, speakerOn = false, noAudio = false, noGui = false;
+    int volume = 100;  // percent
+    Scenario scenario = Scenario::Connect;
     double snapAt = -1;
     std::string snapFile;
     int width = 0, height = 0;
@@ -735,15 +787,22 @@ void usage(const char* argv0) {
         "Usage: %s [options]\n"
         "Synthesises, plays and visualises a 56K (V.90) dial-up modem handshake.\n\n"
         "  -n, --number DIGITS     number to dial (0-9 * # A-D; ',' pauses 2 s). Default 5550199\n"
+        "      --scenario NAME     how the call ends: connect (default), busy or no-answer\n"
         "  -w, --wav FILE          also write the speaker audio to a 16-bit WAV file\n"
+        "  -s, --speaker-on        keep the speaker on after CONNECT (ATM2), so the data on the\n"
+        "                          line is heard, and written by --wav, as well\n"
         "  -m, --mute              start with the sound muted\n"
+        "  -v, --volume PERCENT    playback volume, 0-100. Default 100\n"
+        "  -l, --loop              start over when the call ends, until you quit\n"
         "      --no-audio          do not open an audio device (visuals only)\n"
         "      --no-gui            exit after synthesis (use with --wav)\n"
         "      --size WxH          window size in pixels\n"
         "      --snapshot SEC FILE render the screen at SEC seconds to a PNG and exit\n"
         "  -h, --help              show this help\n\n"
-        "Keys: SPACE pause/resume, R restart, LEFT/RIGHT seek 2 s, UP/DOWN zoom the live view,\n"
-        "      M mute, ESC quit. Click or drag on the whole-call timeline to seek.\n",
+        "Audio: CoreAudio on macOS, WinMM on Windows, PulseAudio or ALSA on Linux. Set\n"
+        "       MODEM56K_AUDIO to coreaudio, winmm, pulse or alsa to force one.\n\n"
+        "Keys: SPACE pause/resume, R restart, L loop, LEFT/RIGHT seek 2 s, UP/DOWN zoom the live\n"
+        "      view, M mute, -/+ volume, ESC quit. Click or drag on the whole-call timeline to seek.\n",
         argv0);
 }
 
@@ -771,6 +830,34 @@ int parseArgs(int argc, char** argv, Options& o) {
             o.wav = v;
         } else if (a == "-m" || a == "--mute") {
             o.mute = true;
+        } else if (a == "--scenario") {
+            const char* v = value();
+            if (!v) return 2;
+            const std::string name = v;
+            if (name == "connect") {
+                o.scenario = Scenario::Connect;
+            } else if (name == "busy") {
+                o.scenario = Scenario::Busy;
+            } else if (name == "no-answer") {
+                o.scenario = Scenario::NoAnswer;
+            } else {
+                std::fprintf(stderr, "--scenario expects connect, busy or no-answer\n");
+                return 2;
+            }
+        } else if (a == "-s" || a == "--speaker-on") {
+            o.speakerOn = true;
+        } else if (a == "-l" || a == "--loop") {
+            o.loop = true;
+        } else if (a == "-v" || a == "--volume") {
+            const char* v = value();
+            if (!v) return 2;
+            char* end = nullptr;
+            const long pct = std::strtol(v, &end, 10);
+            if (end == v || *end || pct < 0 || pct > 100) {
+                std::fprintf(stderr, "--volume expects a whole number from 0 to 100\n");
+                return 2;
+            }
+            o.volume = int(pct);
         } else if (a == "--no-audio") {
             o.noAudio = true;
         } else if (a == "--no-gui") {
@@ -778,15 +865,21 @@ int parseArgs(int argc, char** argv, Options& o) {
         } else if (a == "--size") {
             const char* v = value();
             if (!v) return 2;
-            if (std::sscanf(v, "%dx%d", &o.width, &o.height) != 2 || o.width < 640 || o.height < 480) {
-                std::fprintf(stderr, "--size expects WxH, at least 640x480\n");
+            if (std::sscanf(v, "%dx%d", &o.width, &o.height) != 2 || o.width < kMinWidth ||
+                o.height < kMinHeight) {
+                std::fprintf(stderr, "--size expects WxH, at least %dx%d\n", kMinWidth, kMinHeight);
                 return 2;
             }
         } else if (a == "--snapshot") {
             const char* sec = value();
             const char* file = sec ? value() : nullptr;
             if (!file) return 2;
-            o.snapAt = std::atof(sec);
+            char* end = nullptr;
+            o.snapAt = std::strtod(sec, &end);
+            if (end == sec || *end || !(o.snapAt >= 0)) {
+                std::fprintf(stderr, "--snapshot expects a time in seconds (0 or more) and a file name\n");
+                return 2;
+            }
             o.snapFile = file;
         } else {
             std::fprintf(stderr, "Unknown option: %s (try --help)\n", a.c_str());
@@ -796,25 +889,58 @@ int parseArgs(int argc, char** argv, Options& o) {
     return -1;
 }
 
+// HiDPI multiplier for the monitor the window is on (2 on a Retina display).
+float uiScale(GLFWwindow* win) {
+    int fw, fh, ww, wh;
+    float xs = 1, ys = 1;
+    glfwGetFramebufferSize(win, &fw, &fh);
+    glfwGetWindowSize(win, &ww, &wh);
+    glfwGetWindowContentScale(win, &xs, &ys);
+    return std::max(1.0f, std::round(std::max(xs, float(fw) / float(std::max(1, ww)))));
+}
+
+// Draws and presents a frame. Unless `force` is set, the frame is skipped when it would be
+// identical to the one already on screen, which is the common case while paused.
+void renderWindow(GLFWwindow* win, App& app, bool force) {
+    int fw, fh;
+    glfwGetFramebufferSize(win, &fw, &fh);
+    if (fw <= 0 || fh <= 0) return;
+    app.ui = uiScale(win);  // re-read every frame: the window may move between monitors
+    const double t = app.player ? app.player->position() : 0.0;
+    if (app.player) {
+        const AudioPlayer& p = *app.player;
+        char key[192];
+        std::snprintf(key, sizeof key, "%d %d %.2f %.6f %.3f %.2f %d%d%d%d %s", fw, fh, double(app.ui), t, app.liveSpan,
+                      double(p.volume()), p.paused(), p.finished(), p.muted(), p.looping(), p.backendName().c_str());
+        if (!force && app.lastFrame == key) return;
+        app.lastFrame = key;
+    }
+    drawFrame(app, fw, fh, t);
+    glfwSwapBuffers(win);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifndef _WIN32
     std::setvbuf(stdout, nullptr, _IOLBF, 0);  // show progress even when piped
+#endif
     Options opt;
     if (const int rc = parseArgs(argc, argv, opt); rc >= 0) return rc;
 
-    std::string digits;
-    for (char c : opt.number)
-        if (std::strchr("0123456789*#ABCDabcd", c)) digits += c;
-    if (digits.empty()) {
+    const std::string dial = dialString(opt.number);
+    if (dial.find_first_not_of(',') == std::string::npos) {
         std::fprintf(stderr, "The number must contain at least one DTMF digit (0-9 * # A-D).\n");
         return 2;
     }
 
     App app;
-    app.hs = synthesizeHandshake(opt.number);
-    std::printf("ATDT%s: synthesised %.1f s of V.90 handshake (CONNECT at %.1f s).\n", opt.number.c_str(),
-                app.hs.duration(), app.hs.connectTime);
+    CallOptions call;
+    call.speakerAlwaysOn = opt.speakerOn;
+    call.scenario = opt.scenario;
+    app.hs = synthesizeHandshake(opt.number, call);
+    std::printf("%s: synthesised a %.1f s call (%s at %.1f s).\n", app.hs.log.front().text.c_str(),
+                app.hs.duration(), app.hs.connected() ? "CONNECT" : app.hs.result.c_str(), app.hs.resultTime);
     if (!opt.wav.empty()) {
         if (!writeWav(opt.wav, app.hs.speaker, app.hs.sampleRate)) {
             std::fprintf(stderr, "Could not write %s\n", opt.wav.c_str());
@@ -849,14 +975,15 @@ int main(int argc, char** argv) {
     gfx::init();
     app.spec.build(app.hs.line, app.hs.sampleRate);
 
+    app.ui = uiScale(win);
     {
-        int fw, fh, w2, h2;
-        float xs = 1, ys = 1;
+        // Size limits are in screen coordinates, which are not pixels on every platform.
+        int fw, fh, sw, sh;
         glfwGetFramebufferSize(win, &fw, &fh);
-        glfwGetWindowSize(win, &w2, &h2);
-        glfwGetWindowContentScale(win, &xs, &ys);
-        const float ratio = std::max(xs, float(fw) / float(std::max(1, w2)));
-        app.ui = std::max(1.0f, std::round(ratio));
+        glfwGetWindowSize(win, &sw, &sh);
+        const float toScreen = app.ui * float(std::max(1, sw)) / float(std::max(1, fw));
+        glfwSetWindowSizeLimits(win, int(kMinWidth * toScreen), int(kMinHeight * toScreen), GLFW_DONT_CARE,
+                                GLFW_DONT_CARE);
     }
 
     if (app.snapshot) {
@@ -879,16 +1006,29 @@ int main(int argc, char** argv) {
 
     app.player = std::make_unique<AudioPlayer>(app.hs.speaker, app.hs.sampleRate);
     app.player->setMuted(opt.mute);
+    app.player->setVolume(float(opt.volume) / 100.0f);
+    app.player->setLooping(opt.loop);
     app.player->start(!opt.noAudio);
-    std::printf("Audio: %s. SPACE pause, R restart, arrows seek/zoom, M mute, ESC quit.\n",
+    std::printf("Audio: %s. SPACE pause, R restart, L loop, arrows seek/zoom, M mute, -/+ volume, ESC quit.\n",
                 app.player->backendName().c_str());
 
     glfwSetWindowUserPointer(win, &app);
     glfwSetKeyCallback(win, onKey);
     glfwSetMouseButtonCallback(win, onMouse);
+    // macOS (and some Linux window managers) block the event loop while the window is being
+    // resized; redraw from the refresh callback so the picture keeps up.
+    glfwSetWindowRefreshCallback(win, [](GLFWwindow* w) {
+        renderWindow(w, *static_cast<App*>(glfwGetWindowUserPointer(w)), true);
+    });
 
     while (!glfwWindowShouldClose(win)) {
-        glfwPollEvents();
+        // Nothing moves while paused, so sleep until there is input instead of redrawing at the
+        // display rate. The short timeout lets the playhead settle after a pause or seek.
+        if (app.player->paused() && !app.dragging)
+            glfwWaitEventsTimeout(0.1);
+        else
+            glfwPollEvents();
+        const double frameStart = glfwGetTime();
         if (app.dragging) {
             double t;
             if (cursorTime(win, app, t, false) && std::abs(t - app.dragT) > 0.01) {
@@ -896,10 +1036,11 @@ int main(int argc, char** argv) {
                 app.player->seek(t);
             }
         }
-        int fw, fh;
-        glfwGetFramebufferSize(win, &fw, &fh);
-        if (fw > 0 && fh > 0) drawFrame(app, fw, fh, app.player->position());
-        glfwSwapBuffers(win);
+        renderWindow(win, app, false);
+        // Vsync normally paces this loop, but it is not honoured when the window is hidden,
+        // minimised or (on macOS) fully covered. Cap the rate ourselves so we never spin a core.
+        const double dt = glfwGetTime() - frameStart;
+        if (dt < 0.004) std::this_thread::sleep_for(std::chrono::duration<double>(0.008 - dt));
     }
 
     app.player->stop();
