@@ -4,6 +4,12 @@ A C++ program that synthesises a complete V.90 ("56K") dial-up connection, from 
 line to `CONNECT`. It plays the audio through your sound card and draws it as a live
 spectrogram, annotated with each signal as it happens.
 
+![modem56k 9.6 s into the call: the live spectrogram shows the answer tone, V.8 negotiation and Phase 2 line probing, above the whole-call timeline, waveform, spectrum, current-phase panel and modem log](docs/screenshot.png)
+
+*9.6 s into the call, during V.34 Phase 2 line probing.*
+
+> **Disclaimer:** This repository was created and developed with AI-assisted tools.
+
 ## Build
 
 Needs a C++17 compiler, CMake, GLFW 3.3+ and OpenGL:
