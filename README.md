@@ -26,6 +26,18 @@ output device. On Linux, PulseAudio (`libpulse-simple.so.0`, which also works wi
 ALSA (`libasound.so.2`) is loaded at run time. If no audio backend is available, the visuals
 still run in real time without sound.
 
+## Test
+
+```sh
+ctest --test-dir build --output-on-failure
+```
+
+The tests need no window or sound card. They check the DSP helpers against known values (G.711
+mu-law, FFT, filters), then synthesise a call and measure it: every DTMF key's two tones, the
+answer tone's phase reversals, the L1/L2 comb and its four missing tones, and the V.8 menus,
+which are demodulated back out of the audio and compared with the octets shown in the modem log.
+`cmake -DMODEM56K_BUILD_GUI=OFF` builds just the library and tests, without GLFW or OpenGL.
+
 ## Run
 
 ```sh
@@ -104,3 +116,4 @@ The whole call runs about 16.6 s; real calls varied by modem.
 | `src/audio_out.cpp` | playback thread; maps output latency so the playhead matches what you hear |
 | `src/dsp.cpp` | FFT, biquad filters, G.711 mu-law, RNG |
 | `src/gfx.cpp` | OpenGL helpers, built-in 5x7 bitmap font, PNG writer |
+| `tests/` | unit and end-to-end tests, run by `ctest` |

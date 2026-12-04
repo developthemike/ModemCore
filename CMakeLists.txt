@@ -8,6 +8,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(MODEM56K_BUILD_GUI "Build the modem56k visualiser (needs GLFW and OpenGL)" ON)
+option(MODEM56K_BUILD_TESTS "Build the unit tests" ON)
 
 find_package(Threads REQUIRED)
 
@@ -37,4 +38,9 @@ if(MODEM56K_BUILD_GUI)
   target_compile_options(modem56k PRIVATE -Wall -Wextra)
   target_link_libraries(modem56k PRIVATE modemcore glfw OpenGL::GL)
   install(TARGETS modem56k RUNTIME DESTINATION bin)
+endif()
+
+if(MODEM56K_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
 endif()
