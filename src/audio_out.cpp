@@ -223,8 +223,8 @@ public:
             const uint64_t w = wr_.load(std::memory_order_relaxed), r = rd_.load(std::memory_order_acquire);
             const uint64_t fill = w - r;
             if (fill >= kTarget) {
-                if (++waited > 500) return false;  // the device has not pulled anything for a second
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                if (++waited > 250) return false;  // the device has not pulled anything for a second
+                std::this_thread::sleep_for(std::chrono::milliseconds(4));
                 continue;
             }
             waited = 0;

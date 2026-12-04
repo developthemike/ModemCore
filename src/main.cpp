@@ -178,6 +178,7 @@ struct App {
     float ovX0 = 0, ovX1 = 0, ovY0 = 0, ovY1 = 0;
     bool dragging = false;
     double dragT = -1;
+    std::string lastFrame;  // what the previous frame showed; see renderWindow
 };
 
 struct Rect {
@@ -865,12 +866,23 @@ float uiScale(GLFWwindow* win) {
     return std::max(1.0f, std::round(std::max(xs, float(fw) / float(std::max(1, ww)))));
 }
 
-void renderWindow(GLFWwindow* win, App& app) {
+// Draws and presents a frame. Unless `force` is set, the frame is skipped when it would be
+// identical to the one already on screen, which is the common case while paused.
+void renderWindow(GLFWwindow* win, App& app, bool force) {
     int fw, fh;
     glfwGetFramebufferSize(win, &fw, &fh);
     if (fw <= 0 || fh <= 0) return;
     app.ui = uiScale(win);  // re-read every frame: the window may move between monitors
-    drawFrame(app, fw, fh, app.player ? app.player->position() : 0.0);
+    const double t = app.player ? app.player->position() : 0.0;
+    if (app.player) {
+        const AudioPlayer& p = *app.player;
+        char key[192];
+        std::snprintf(key, sizeof key, "%d %d %.2f %.6f %.3f %.2f %d%d%d%d %s", fw, fh, double(app.ui), t, app.liveSpan,
+                      double(p.volume()), p.paused(), p.finished(), p.muted(), p.looping(), p.backendName().c_str());
+        if (!force && app.lastFrame == key) return;
+        app.lastFrame = key;
+    }
+    drawFrame(app, fw, fh, t);
     glfwSwapBuffers(win);
 }
 
@@ -891,7 +903,7 @@ int main(int argc, char** argv) {
     CallOptions call;
     call.speakerAlwaysOn = opt.speakerOn;
     app.hs = synthesizeHandshake(opt.number, call);
-    std::printf("ATDT%s: synthesised %.1f s of V.90 handshake (CONNECT at %.1f s).\n", dial.c_str(),
+    std::printf("%s: synthesised %.1f s of V.90 handshake (CONNECT at %.1f s).\n", app.hs.log.front().text.c_str(),
                 app.hs.duration(), app.hs.connectTime);
     if (!opt.wav.empty()) {
         if (!writeWav(opt.wav, app.hs.speaker, app.hs.sampleRate)) {
@@ -970,7 +982,7 @@ int main(int argc, char** argv) {
     // macOS (and some Linux window managers) block the event loop while the window is being
     // resized; redraw from the refresh callback so the picture keeps up.
     glfwSetWindowRefreshCallback(win, [](GLFWwindow* w) {
-        renderWindow(w, *static_cast<App*>(glfwGetWindowUserPointer(w)));
+        renderWindow(w, *static_cast<App*>(glfwGetWindowUserPointer(w)), true);
     });
 
     while (!glfwWindowShouldClose(win)) {
@@ -988,7 +1000,7 @@ int main(int argc, char** argv) {
                 app.player->seek(t);
             }
         }
-        renderWindow(win, app);
+        renderWindow(win, app, false);
         // Vsync normally paces this loop, but it is not honoured when the window is hidden,
         // minimised or (on macOS) fully covered. Cap the rate ourselves so we never spin a core.
         const double dt = glfwGetTime() - frameStart;
