@@ -31,6 +31,12 @@ public:
     bool paused() const { return paused_; }
     void setMuted(bool m) { muted_ = m; }
     bool muted() const { return muted_; }
+    // Linear gain, clamped to 0..1.
+    void setVolume(float v) { volume_ = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+    float volume() const { return volume_; }
+    // When looping, playback wraps to the start instead of finishing.
+    void setLooping(bool l) { looping_ = l; }
+    bool looping() const { return looping_; }
     void seek(double seconds);
 
     // Position (seconds) of the sample coming out of the speaker right now.
@@ -46,7 +52,8 @@ private:
     const int rate_;
     std::unique_ptr<AudioBackend> dev_;
     std::thread thread_;
-    std::atomic<bool> running_{false}, paused_{false}, muted_{false}, finished_{false};
+    std::atomic<bool> running_{false}, paused_{false}, muted_{false}, finished_{false}, looping_{false};
+    std::atomic<float> volume_{1.0f};
     std::atomic<int64_t> seekTo_{-1};
 
     mutable std::mutex mu_;

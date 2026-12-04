@@ -388,13 +388,17 @@ void AudioPlayer::run() {
             if (dev_) dev_->flush();
         }
         if (pos >= total && !paused_) {  // e.g. a seek to the very end
-            finished_ = true;
-            paused_ = true;
+            if (looping_ && total > 0) {
+                pos = 0;
+            } else {
+                finished_ = true;
+                paused_ = true;
+            }
         }
 
         const bool play = !paused_ && pos < total;
         const int64_t start = pos;
-        const float g = muted_ ? 0.0f : 1.0f;
+        const float g = muted_ ? 0.0f : volume_.load();
         for (int i = 0; i < kChunk; ++i) {
             const int64_t j = start + i;
             const float v = (play && j < total) ? samples_[size_t(j)] * g : 0.0f;
@@ -419,8 +423,12 @@ void AudioPlayer::run() {
         if (play) {
             pos = std::min(total, start + kChunk);
             if (pos >= total) {
-                finished_ = true;
-                paused_ = true;
+                if (looping_) {
+                    pos = 0;
+                } else {
+                    finished_ = true;
+                    paused_ = true;
+                }
             }
         }
 

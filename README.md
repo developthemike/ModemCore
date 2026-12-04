@@ -43,6 +43,7 @@ which are demodulated back out of the audio and compared with the octets shown i
 ```sh
 ./build/modem56k                         # dial 555-0199, play and visualise
 ./build/modem56k -n 1,5550142            # your own number (',' = 2 s pause)
+./build/modem56k --loop --volume 40      # keep replaying, quieter
 ./build/modem56k --wav handshake.wav --no-gui   # export audio only
 ./build/modem56k --snapshot 9.6 frame.png       # render one frame to PNG
 ```
@@ -51,9 +52,11 @@ which are demodulated back out of the audio and compared with the octets shown i
 |---|---|
 | Space | pause / resume (replays after the end) |
 | R | restart |
+| L | loop: start over when the call ends |
 | Left / Right | seek 2 s |
 | Up / Down | zoom the live spectrogram in / out |
 | M | mute |
+| - / + | volume down / up |
 | Mouse | click or drag on the whole-call timeline to seek |
 | Esc / Q | quit |
 

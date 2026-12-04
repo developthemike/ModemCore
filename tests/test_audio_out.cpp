@@ -99,3 +99,29 @@ TEST(player_stop_is_idempotent_and_mute_is_remembered) {
     p.stop();
     CHECK(p.muted());
 }
+
+TEST(player_volume_is_clamped) {
+    const std::vector<float> samples(kRate, 0.25f);
+    AudioPlayer p(samples, kRate);
+    CHECK_NEAR(p.volume(), 1.0, 0);
+    p.setVolume(0.3f);
+    CHECK_NEAR(p.volume(), 0.3, 1e-6);
+    p.setVolume(-1.0f);
+    CHECK_NEAR(p.volume(), 0.0, 0);
+    p.setVolume(7.0f);
+    CHECK_NEAR(p.volume(), 1.0, 0);
+}
+
+TEST(player_loops_instead_of_finishing) {
+    const std::vector<float> samples(kRate / 5, 0.0f);  // 200 ms
+    AudioPlayer p(samples, kRate);
+    p.setLooping(true);
+    CHECK(p.looping());
+    p.start(false);
+    sleepMs(700);  // several times round
+    CHECK(!p.finished() && !p.paused());
+    CHECK(p.position() >= 0.0 && p.position() <= 0.2);
+    p.setLooping(false);
+    CHECK(waitFor([&] { return p.finished(); }, 5000));
+    p.stop();
+}

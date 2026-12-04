@@ -595,7 +595,11 @@ void drawFrame(App& app, int W, int H, double t) {
         glVertex2f(gx, gy + 14 * s);
         glEnd();
     }
-    if (app.player && app.player->muted()) gfx::text(sx - 18 * s - gfx::textWidth("MUTED  ", ts) - 8 * s, cy, "MUTED", kAnswer, ts);
+    if (app.player) {
+        std::string flags = app.player->looping() ? "LOOP" : "";
+        if (app.player->muted()) flags += flags.empty() ? "MUTED" : "  MUTED";
+        if (!flags.empty()) gfx::text(sx - 18 * s - gfx::textWidth(flags, ts) - 20 * s, cy, flags, kAnswer, ts);
+    }
 
     // ---- Layout
     const float axisW = gfx::textWidth("CALLER", ts) + 14 * s;
@@ -649,11 +653,21 @@ void drawFrame(App& app, int W, int H, double t) {
 
     // ---- Footer
     const float fy = float(H) - footH + 2 * s;
-    gfx::text(pad, fy, "SPACE pause  R restart  LEFT/RIGHT seek  UP/DOWN zoom  M mute  ESC quit", kFaint, ts);
+    float keysRoom = float(W) - 2 * pad;
     if (app.player) {
-        const std::string a = "audio: " + app.player->backendName() + ", 8 kHz";
+        const std::string a = "audio: " + app.player->backendName() +
+                              fmt(", vol %.0f%%", std::round(app.player->volume() * 100.0f));
         gfx::text(float(W) - pad - gfx::textWidth(a, ts), fy, a, kFaint, ts);
+        keysRoom -= gfx::textWidth(a, ts) + 4 * ts;
     }
+    // The longest key summary that fits beside the audio status.
+    for (const char* keys : {"SPACE pause  R restart  L loop  LEFT/RIGHT seek  UP/DOWN zoom  M mute  -/+ volume  ESC quit",
+                             "SPACE pause  R restart  L loop  ARROWS seek/zoom  M mute  -/+ vol  ESC quit",
+                             "SPACE  R  L loop  ARROWS  M mute  -/+ vol  ESC", "SPACE R L ARROWS M -/+ ESC"})
+        if (gfx::textWidth(keys, ts) <= keysRoom) {
+            gfx::text(pad, fy, keys, kFaint, ts);
+            break;
+        }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -694,6 +708,14 @@ void onKey(GLFWwindow* win, int key, int, int action, int) {
         case GLFW_KEY_UP: app->liveSpan = std::max(2.0, app->liveSpan / 1.25); break;
         case GLFW_KEY_DOWN: app->liveSpan = std::min(20.0, app->liveSpan * 1.25); break;
         case GLFW_KEY_M: p.setMuted(!p.muted()); break;
+        case GLFW_KEY_L: p.setLooping(!p.looping()); break;
+        case GLFW_KEY_MINUS:
+        case GLFW_KEY_KP_SUBTRACT: p.setVolume(std::round(p.volume() * 10.0f - 1.0f) / 10.0f); break;
+        case GLFW_KEY_EQUAL:  // the key that carries '+' on a US layout
+        case GLFW_KEY_KP_ADD:
+            p.setVolume(std::round(p.volume() * 10.0f + 1.0f) / 10.0f);
+            p.setMuted(false);
+            break;
         default: break;
     }
 }
@@ -734,7 +756,8 @@ constexpr int kMinWidth = 960, kMinHeight = 600;
 struct Options {
     std::string number = "5550199";
     std::string wav;
-    bool mute = false, noAudio = false, noGui = false;
+    bool mute = false, loop = false, noAudio = false, noGui = false;
+    int volume = 100;  // percent
     double snapAt = -1;
     std::string snapFile;
     int width = 0, height = 0;
@@ -747,6 +770,8 @@ void usage(const char* argv0) {
         "  -n, --number DIGITS     number to dial (0-9 * # A-D; ',' pauses 2 s). Default 5550199\n"
         "  -w, --wav FILE          also write the speaker audio to a 16-bit WAV file\n"
         "  -m, --mute              start with the sound muted\n"
+        "  -v, --volume PERCENT    playback volume, 0-100. Default 100\n"
+        "  -l, --loop              start over when the call ends, until you quit\n"
         "      --no-audio          do not open an audio device (visuals only)\n"
         "      --no-gui            exit after synthesis (use with --wav)\n"
         "      --size WxH          window size in pixels\n"
@@ -754,8 +779,8 @@ void usage(const char* argv0) {
         "  -h, --help              show this help\n\n"
         "Audio: CoreAudio on macOS; PulseAudio or ALSA on Linux. Set MODEM56K_AUDIO to coreaudio,\n"
         "       pulse or alsa to force one.\n\n"
-        "Keys: SPACE pause/resume, R restart, LEFT/RIGHT seek 2 s, UP/DOWN zoom the live view,\n"
-        "      M mute, ESC quit. Click or drag on the whole-call timeline to seek.\n",
+        "Keys: SPACE pause/resume, R restart, L loop, LEFT/RIGHT seek 2 s, UP/DOWN zoom the live\n"
+        "      view, M mute, -/+ volume, ESC quit. Click or drag on the whole-call timeline to seek.\n",
         argv0);
 }
 
@@ -783,6 +808,18 @@ int parseArgs(int argc, char** argv, Options& o) {
             o.wav = v;
         } else if (a == "-m" || a == "--mute") {
             o.mute = true;
+        } else if (a == "-l" || a == "--loop") {
+            o.loop = true;
+        } else if (a == "-v" || a == "--volume") {
+            const char* v = value();
+            if (!v) return 2;
+            char* end = nullptr;
+            const long pct = std::strtol(v, &end, 10);
+            if (end == v || *end || pct < 0 || pct > 100) {
+                std::fprintf(stderr, "--volume expects a whole number from 0 to 100\n");
+                return 2;
+            }
+            o.volume = int(pct);
         } else if (a == "--no-audio") {
             o.noAudio = true;
         } else if (a == "--no-gui") {
@@ -915,8 +952,10 @@ int main(int argc, char** argv) {
 
     app.player = std::make_unique<AudioPlayer>(app.hs.speaker, app.hs.sampleRate);
     app.player->setMuted(opt.mute);
+    app.player->setVolume(float(opt.volume) / 100.0f);
+    app.player->setLooping(opt.loop);
     app.player->start(!opt.noAudio);
-    std::printf("Audio: %s. SPACE pause, R restart, arrows seek/zoom, M mute, ESC quit.\n",
+    std::printf("Audio: %s. SPACE pause, R restart, L loop, arrows seek/zoom, M mute, -/+ volume, ESC quit.\n",
                 app.player->backendName().c_str());
 
     glfwSetWindowUserPointer(win, &app);
