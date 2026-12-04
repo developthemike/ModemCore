@@ -65,7 +65,7 @@ Set `MODEM56K_AUDIO` to `coreaudio`, `pulse` or `alsa` to force an audio backend
 | Dialing | DTMF beeps | Each digit is a row tone plus a column tone |
 | Ringing | 440 + 480 Hz | ISP's line rings, then answers |
 | Answer tone | 2100 Hz with clicks every 450 ms | ANSam. The phase reversals disable network echo cancellers |
-| V.8 | warbling (300 bit/s FSK) | CM (980/1180 Hz) offers modes, JM (1650/1850 Hz) agrees, CJ ends it. V.90 selected |
+| V.8 | warbling (300 bit/s FSK) | CM (980/1180 Hz) offers modes, JM (1650/1850 Hz) agrees after a 75 ms pause, CJ ends it. V.90 selected |
 | Phase 2 | "ding-dong" then bongs | INFO0 (600 bit/s DPSK on 1200/2400 Hz), tones A/B for round-trip delay, L1/L2 line probes (21 tones, 150 Hz apart) |
 | Phase 3 | tone, hiss, buzzy stepped tones | PCM training from the ISP (Sd, TRN1d, Jd), V.34 upstream training (S, PP, TRN), DIL level sweep |
 | Phase 4 | hiss | Parameter exchange (MP, CP), then E/B1 and data mode |

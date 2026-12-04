@@ -493,11 +493,13 @@ Handshake synthesizeHandshake(const std::string& number) {
     for (long k = 0; k < nJm; ++k) answerBits.push_back(jmBits[size_t(k) % jmBits.size()]);
     B.fsk(A, jmT0, answerBits, 1650, 1850, v21, 0.20);
 
+    // V.8: the answer modem stops ANSam and stays silent for 75 ms before it sends JM.
+    const double ansEnd = jmT0 - 0.075;
     std::vector<double> ansFlips;
-    for (double f = ansT0 + 0.45; f < jmT0 - 0.02; f += 0.45) ansFlips.push_back(f);
-    B.carrier(A, ansT0, jmT0, 2100, 0.25, ansFlips, 0.0015, 0.20, 15.0, 0.01);
+    for (double f = ansT0 + 0.45; f < ansEnd - 0.02; f += 0.45) ansFlips.push_back(f);
+    B.carrier(A, ansT0, ansEnd, 2100, 0.25, ansFlips, 0.0015, 0.20, 15.0, 0.01);
 
-    B.segment(A, ansT0, jmT0, "ANSam",
+    B.segment(A, ansT0, ansEnd, "ANSam",
               "Answer tone: 2100 Hz, amplitude-modulated at 15 Hz, with a 180-degree phase reversal every 450 ms. "
               "The reversals make the network's echo cancellers switch off.",
               2100);
