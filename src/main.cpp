@@ -8,12 +8,15 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "audio_out.hpp"
@@ -798,6 +801,25 @@ int parseArgs(int argc, char** argv, Options& o) {
     return -1;
 }
 
+// HiDPI multiplier for the monitor the window is on (2 on a Retina display).
+float uiScale(GLFWwindow* win) {
+    int fw, fh, ww, wh;
+    float xs = 1, ys = 1;
+    glfwGetFramebufferSize(win, &fw, &fh);
+    glfwGetWindowSize(win, &ww, &wh);
+    glfwGetWindowContentScale(win, &xs, &ys);
+    return std::max(1.0f, std::round(std::max(xs, float(fw) / float(std::max(1, ww)))));
+}
+
+void renderWindow(GLFWwindow* win, App& app) {
+    int fw, fh;
+    glfwGetFramebufferSize(win, &fw, &fh);
+    if (fw <= 0 || fh <= 0) return;
+    app.ui = uiScale(win);  // re-read every frame: the window may move between monitors
+    drawFrame(app, fw, fh, app.player ? app.player->position() : 0.0);
+    glfwSwapBuffers(win);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -851,15 +873,7 @@ int main(int argc, char** argv) {
     gfx::init();
     app.spec.build(app.hs.line, app.hs.sampleRate);
 
-    {
-        int fw, fh, w2, h2;
-        float xs = 1, ys = 1;
-        glfwGetFramebufferSize(win, &fw, &fh);
-        glfwGetWindowSize(win, &w2, &h2);
-        glfwGetWindowContentScale(win, &xs, &ys);
-        const float ratio = std::max(xs, float(fw) / float(std::max(1, w2)));
-        app.ui = std::max(1.0f, std::round(ratio));
-    }
+    app.ui = uiScale(win);
 
     if (app.snapshot) {
         int fw, fh;
@@ -888,9 +902,20 @@ int main(int argc, char** argv) {
     glfwSetWindowUserPointer(win, &app);
     glfwSetKeyCallback(win, onKey);
     glfwSetMouseButtonCallback(win, onMouse);
+    // macOS (and some Linux window managers) block the event loop while the window is being
+    // resized; redraw from the refresh callback so the picture keeps up.
+    glfwSetWindowRefreshCallback(win, [](GLFWwindow* w) {
+        renderWindow(w, *static_cast<App*>(glfwGetWindowUserPointer(w)));
+    });
 
     while (!glfwWindowShouldClose(win)) {
-        glfwPollEvents();
+        // Nothing moves while paused, so sleep until there is input instead of redrawing at the
+        // display rate. The short timeout lets the playhead settle after a pause or seek.
+        if (app.player->paused() && !app.dragging)
+            glfwWaitEventsTimeout(0.1);
+        else
+            glfwPollEvents();
+        const double frameStart = glfwGetTime();
         if (app.dragging) {
             double t;
             if (cursorTime(win, app, t, false) && std::abs(t - app.dragT) > 0.01) {
@@ -898,10 +923,11 @@ int main(int argc, char** argv) {
                 app.player->seek(t);
             }
         }
-        int fw, fh;
-        glfwGetFramebufferSize(win, &fw, &fh);
-        if (fw > 0 && fh > 0) drawFrame(app, fw, fh, app.player->position());
-        glfwSwapBuffers(win);
+        renderWindow(win, app);
+        // Vsync normally paces this loop, but it is not honoured when the window is hidden,
+        // minimised or (on macOS) fully covered. Cap the rate ourselves so we never spin a core.
+        const double dt = glfwGetTime() - frameStart;
+        if (dt < 0.004) std::this_thread::sleep_for(std::chrono::duration<double>(0.008 - dt));
     }
 
     app.player->stop();
