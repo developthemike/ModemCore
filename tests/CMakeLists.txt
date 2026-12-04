@@ -5,6 +5,6 @@ add_executable(modemcore_tests
   test_handshake.cpp
   test_audio_out.cpp
 )
-target_compile_options(modemcore_tests PRIVATE -Wall -Wextra)
+target_compile_options(modemcore_tests PRIVATE ${MODEM56K_WARNINGS})
 target_link_libraries(modemcore_tests PRIVATE modemcore)
 add_test(NAME modemcore_tests COMMAND modemcore_tests)

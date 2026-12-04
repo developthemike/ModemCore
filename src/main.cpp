@@ -7,6 +7,14 @@
 #define GL_SILENCE_DEPRECATION
 #include <GLFW/glfw3.h>
 
+// The OpenGL header that ships with Windows stops at version 1.1.
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
+#ifndef GL_GENERATE_MIPMAP
+#define GL_GENERATE_MIPMAP 0x8191
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -789,8 +797,8 @@ void usage(const char* argv0) {
         "      --size WxH          window size in pixels\n"
         "      --snapshot SEC FILE render the screen at SEC seconds to a PNG and exit\n"
         "  -h, --help              show this help\n\n"
-        "Audio: CoreAudio on macOS; PulseAudio or ALSA on Linux. Set MODEM56K_AUDIO to coreaudio,\n"
-        "       pulse or alsa to force one.\n\n"
+        "Audio: CoreAudio on macOS, WinMM on Windows, PulseAudio or ALSA on Linux. Set\n"
+        "       MODEM56K_AUDIO to coreaudio, winmm, pulse or alsa to force one.\n\n"
         "Keys: SPACE pause/resume, R restart, L loop, LEFT/RIGHT seek 2 s, UP/DOWN zoom the live\n"
         "      view, M mute, -/+ volume, ESC quit. Click or drag on the whole-call timeline to seek.\n",
         argv0);
@@ -912,7 +920,9 @@ void renderWindow(GLFWwindow* win, App& app, bool force) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifndef _WIN32
     std::setvbuf(stdout, nullptr, _IOLBF, 0);  // show progress even when piped
+#endif
     Options opt;
     if (const int rc = parseArgs(argc, argv, opt); rc >= 0) return rc;
 

@@ -1,6 +1,14 @@
 #include "audio_out.hpp"
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+#include <mmsystem.h>
+#else
 #include <dlfcn.h>
+#endif
 
 #ifdef __APPLE__
 #include <AudioToolbox/AudioToolbox.h>
@@ -20,11 +28,13 @@ double nowSeconds() {
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
 
+#ifndef _WIN32
 template <class Fn>
 bool loadSym(void* lib, const char* name, Fn& fn) {
     fn = reinterpret_cast<Fn>(dlsym(lib, name));
     return fn != nullptr;
 }
+#endif
 
 }  // namespace
 
@@ -39,6 +49,7 @@ public:
 
 namespace {
 
+#ifndef _WIN32
 // ---- PulseAudio "simple" API (declared by hand: stable C ABI) ------------------------------------
 struct PaSampleSpec {
     int format;  // PA_SAMPLE_S16LE = 3
@@ -164,6 +175,88 @@ private:
     int (*prepare_)(void*) = nullptr;
     int (*close_)(void*) = nullptr;
 };
+#endif  // !_WIN32
+
+#ifdef _WIN32
+// ---- Windows: waveOut (WinMM) -------------------------------------------------------------------------
+// A handful of small blocks are queued in rotation. write() waits for the oldest block to finish
+// playing before reusing it, which paces the playback thread; waveOutGetPosition gives the
+// number of frames actually played, so the delay is exact.
+class WinMmBackend : public AudioBackend {
+public:
+    ~WinMmBackend() override {
+        if (!out_) return;
+        waveOutReset(out_);
+        for (Block& b : blocks_)
+            if (b.hdr.dwFlags & WHDR_PREPARED) waveOutUnprepareHeader(out_, &b.hdr, sizeof b.hdr);
+        waveOutClose(out_);
+    }
+
+    bool open(int rate) {
+        WAVEFORMATEX fmt{};
+        fmt.wFormatTag = WAVE_FORMAT_PCM;
+        fmt.nChannels = 1;
+        fmt.nSamplesPerSec = DWORD(rate);
+        fmt.wBitsPerSample = 16;
+        fmt.nBlockAlign = 2;
+        fmt.nAvgBytesPerSec = DWORD(rate) * 2;
+        if (waveOutOpen(&out_, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+            out_ = nullptr;
+            return false;
+        }
+        return true;
+    }
+
+    bool write(const int16_t* data, size_t frames) override {
+        while (frames > 0) {
+            Block& b = blocks_[next_];
+            for (int waited = 0; b.hdr.dwFlags & WHDR_INQUEUE; ++waited) {
+                if (waited > 1000) return false;  // the device has not played anything for a second
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (b.hdr.dwFlags & WHDR_PREPARED) waveOutUnprepareHeader(out_, &b.hdr, sizeof b.hdr);
+            const size_t n = std::min(frames, size_t(kBlockFrames));
+            std::copy(data, data + n, b.data);
+            b.hdr = WAVEHDR{};
+            b.hdr.lpData = reinterpret_cast<LPSTR>(b.data);
+            b.hdr.dwBufferLength = DWORD(n * sizeof(int16_t));
+            if (waveOutPrepareHeader(out_, &b.hdr, sizeof b.hdr) != MMSYSERR_NOERROR ||
+                waveOutWrite(out_, &b.hdr, sizeof b.hdr) != MMSYSERR_NOERROR)
+                return false;
+            next_ = (next_ + 1) % kBlocks;
+            written_ += n;
+            data += n;
+            frames -= n;
+        }
+        return true;
+    }
+    long delayFrames() override {
+        MMTIME mt{};
+        mt.wType = TIME_SAMPLES;
+        if (waveOutGetPosition(out_, &mt, sizeof mt) != MMSYSERR_NOERROR) return 0;
+        // A driver may answer in bytes instead; anything else is not usable.
+        const uint64_t played = mt.wType == TIME_SAMPLES ? mt.u.sample : mt.wType == TIME_BYTES ? mt.u.cb / 2 : written_;
+        return played < written_ ? long(written_ - played) : 0;
+    }
+    void flush() override {
+        waveOutReset(out_);  // drops the queued blocks and restarts the position count
+        written_ = 0;
+    }
+    const char* name() const override { return "WinMM"; }
+
+private:
+    static constexpr int kBlocks = 4, kBlockFrames = 128;  // at most 64 ms queued at 8 kHz
+    struct Block {
+        WAVEHDR hdr{};
+        int16_t data[kBlockFrames] = {};
+    };
+
+    HWAVEOUT out_ = nullptr;
+    Block blocks_[kBlocks];
+    int next_ = 0;
+    uint64_t written_ = 0;  // frames written since the last flush
+};
+#endif  // _WIN32
 
 #ifdef __APPLE__
 // ---- macOS: default output AudioUnit ---------------------------------------------------------------
@@ -300,8 +393,8 @@ private:
 };
 #endif  // __APPLE__
 
-// CoreAudio on macOS; otherwise PulseAudio, then ALSA. MODEM56K_AUDIO=coreaudio, =pulse or =alsa
-// restricts the choice.
+// CoreAudio on macOS, WinMM on Windows; otherwise PulseAudio, then ALSA. MODEM56K_AUDIO=coreaudio,
+// =winmm, =pulse or =alsa restricts the choice.
 std::unique_ptr<AudioBackend> openAudio(int rate) {
     const char* env = std::getenv("MODEM56K_AUDIO");
     const std::string want = env ? env : "";
@@ -311,6 +404,12 @@ std::unique_ptr<AudioBackend> openAudio(int rate) {
         if (c->open(rate)) return c;
     }
 #endif
+#ifdef _WIN32
+    if (want.empty() || want == "winmm") {
+        auto w = std::make_unique<WinMmBackend>();
+        if (w->open(rate)) return w;
+    }
+#else
     if (want.empty() || want == "pulse") {
         auto p = std::make_unique<PulseBackend>();
         if (p->open(rate)) return p;
@@ -319,6 +418,7 @@ std::unique_ptr<AudioBackend> openAudio(int rate) {
         auto a = std::make_unique<AlsaBackend>();
         if (a->open(rate)) return a;
     }
+#endif
     return nullptr;
 }
 

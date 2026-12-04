@@ -3,6 +3,10 @@
 #define GL_SILENCE_DEPRECATION
 #include <GLFW/glfw3.h>
 
+#ifndef GL_CLAMP_TO_EDGE  // the OpenGL header that ships with Windows stops at version 1.1
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
