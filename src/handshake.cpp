@@ -37,6 +37,7 @@ constexpr uint32_t kColPhase2 = 0xE3C341;
 constexpr uint32_t kColPhase3 = 0x39C5CF;
 constexpr uint32_t kColPhase4 = 0xFF6B6B;
 constexpr uint32_t kColData = 0x3FB950;
+constexpr uint32_t kColFailed = 0xF85149;
 
 std::string format(const char* fmt, ...) {
     char buf[512];
@@ -414,6 +415,65 @@ public:
 
 // ---------------------------------------------------------------------------------------------
 
+namespace {
+
+// Mixes the three tracks through the telephone-line model and packs up the result.
+// The speaker copy fades out at `muteAt` seconds (never, if negative).
+Handshake finish(Builder& B, double endT, double muteAt, float maxGain) {
+    const size_t total = size_t(Builder::idx(endT));
+    B.net.resize(total, 0.0f);
+    B.caller.resize(total, 0.0f);
+    B.answer.resize(total, 0.0f);
+
+    auto hp1 = dsp::Biquad::highpass(kFs, 280, 0.54), hp2 = dsp::Biquad::highpass(kFs, 280, 1.31);
+    auto lp1 = dsp::Biquad::lowpass(kFs, 3450, 0.54), lp2 = dsp::Biquad::lowpass(kFs, 3450, 1.31);
+    dsp::Rng hiss(0xC0FFEE);
+    std::vector<float> line(total);
+    float peak = 1e-6f;
+    for (size_t i = 0; i < total; ++i) {
+        // The ISP side is digital: its signal reaches the line through a mu-law codec.
+        double x = B.net[i] + 0.72 * B.caller[i] + 0.85 * dsp::ulawRoundTrip(B.answer[i]) + 0.0005 * hiss.gauss();
+        x = lp2.process(lp1.process(hp2.process(hp1.process(x))));
+        line[i] = float(x);
+        peak = std::max(peak, std::abs(line[i]));
+    }
+    // Normalise to just below full scale, but by no more than `maxGain`.
+    const float gain = std::min(0.89f / peak, maxGain);
+    for (float& v : line) v *= gain;
+
+    std::vector<float> speaker(line);
+    for (size_t i = 0; i < total && muteAt >= 0; ++i) {
+        const double ts = double(i) / kFs;
+        speaker[i] *= float(1.0 - dsp::smoothStep((ts - muteAt) / 0.040));
+    }
+
+    std::stable_sort(B.hs.log.begin(), B.hs.log.end(), [](const LogLine& a, const LogLine& b) { return a.t < b.t; });
+    std::stable_sort(B.hs.segments.begin(), B.hs.segments.end(),
+                     [](const Segment& a, const Segment& b) { return a.t0 < b.t0; });
+    B.hs.sampleRate = kFs;
+    B.hs.line = std::move(line);
+    B.hs.speaker = std::move(speaker);
+    return std::move(B.hs);
+}
+
+// The caller gives up: on-hook click, result code, a moment of dead line.
+Handshake hangUp(Builder& B, double t, const std::string& result, const std::string& blurb) {
+    B.click(Party::Network, t, 0.30);
+    B.log(t, Party::Caller, result);
+    B.log(t + 0.001, Party::Network, "On-hook: the line is released");
+    const double endT = t + 0.80;
+    B.phase(t, endT, "HUNG UP", blurb, kColDialTone);
+    B.hs.result = result;
+    B.hs.resultTime = t;
+    B.hs.hangupTime = t;
+    // A call that never reaches the loud training signals would be normalised far higher than a
+    // complete one. Cap the gain at about what a complete call gets, so dial tone and ringback
+    // sound the same in every scenario.
+    return finish(B, endT, -1, 1.55f);
+}
+
+}  // namespace
+
 std::string dialString(const std::string& number) {
     std::string out;
     for (char ch : number) {
@@ -433,7 +493,12 @@ Handshake synthesizeHandshake(const std::string& rawNumber, const CallOptions& o
     const double oneWay = 0.012;  // one-way delay through the network + detector latency (s)
 
     // ---- Off-hook and dial tone ---------------------------------------------------------------
-    B.log(0.0, C, (options.speakerAlwaysOn ? "ATM2DT" : "ATDT") + number);
+    // S7 is how long the modem waits for a carrier after dialing. The default is 50 s; the
+    // no-answer scenario sets it lower so the wait stays watchable.
+    constexpr int kS7 = 20;
+    B.log(0.0, C,
+          std::string("AT") + (options.speakerAlwaysOn ? "M2" : "") +
+              (options.scenario == Scenario::NoAnswer ? format("S7=%d", kS7) : "") + "DT" + number);
     B.click(N, 0.02, 0.45);
     B.log(0.02, N, "Off-hook: loop current flows");
     const double dialToneT0 = 0.10, dialT0 = 1.50;
@@ -471,6 +536,44 @@ Handshake synthesizeHandshake(const std::string& rawNumber, const CallOptions& o
     // ---- Call setup and ringback ---------------------------------------------------------------
     B.click(N, dialEnd + 0.50, 0.10);
     const double ringT0 = dialEnd + 0.90;
+
+    if (options.scenario == Scenario::Busy) {
+        // Busy tone: 480 + 620 Hz, half a second on and half a second off.
+        constexpr int kBursts = 4;
+        for (int k = 0; k < kBursts; ++k) {
+            const double t0 = ringT0 + k;
+            B.tones(N, t0, 0.5, {{480, 0.09}, {620, 0.09}}, 0.005);
+            B.segment(N, t0, t0 + 0.5, "Busy",
+                      "Busy tone, 480 Hz + 620 Hz, 0.5 s on and 0.5 s off: the ISP's line is engaged.", 620);
+        }
+        B.log(ringT0, N, "Busy tone 480 + 620 Hz");
+        const double hangT = ringT0 + kBursts;
+        B.phase(dialEnd, hangT, "BUSY SIGNAL",
+                "The exchange cannot ring the ISP: every line is in use. It plays busy tone (480 + 620 Hz, "
+                "0.5 s on, 0.5 s off). The modem recognises the cadence and gives up.",
+                kColFailed);
+        return hangUp(B, hangT, "BUSY", "The modem hangs up and reports BUSY. No modem ever answered, so there was no handshake.");
+    }
+    if (options.scenario == Scenario::NoAnswer) {
+        // Ringback cadence: 2 s on, 4 s off, until the S7 timer runs out.
+        const double hangT = dialEnd + kS7;
+        for (int k = 0; ringT0 + 6.0 * k < hangT - 0.2; ++k) {
+            const double t0 = ringT0 + 6.0 * k, t1 = std::min(t0 + 2.0, hangT);
+            B.tones(N, t0, t1 - t0, {{440, 0.09}, {480, 0.09}}, 0.01);
+            B.segment(N, t0, t1, "Ringback",
+                      "Ringback tone, 440 Hz + 480 Hz, 2 s on and 4 s off: the ISP's line is ringing.", 480);
+            B.log(t0, N, format("Ringback 440 + 480 Hz (ring %d)", k + 1));
+        }
+        B.log(hangT - 0.001, C, format("S7 timer expired: no carrier after %d s", kS7));
+        B.phase(dialEnd, hangT, "RINGING",
+                format("The exchange routes the call and plays ringback (440 + 480 Hz, 2 s on, 4 s off). Nobody "
+                       "picks up. The modem waits S7 = %d s for a carrier (the default is 50 s).",
+                       kS7),
+                kColRinging);
+        return hangUp(B, hangT, "NO ANSWER",
+                      "The modem hangs up and reports NO ANSWER. No modem ever answered, so there was no handshake.");
+    }
+
     const double answerT = ringT0 + 1.40;  // the ISP picks up during the first ring
     B.tones(N, ringT0, answerT - ringT0, {{440, 0.09}, {480, 0.09}}, 0.01);
     B.segment(N, ringT0, answerT, "Ringback", "Ringback tone, 440 Hz + 480 Hz: the ISP's line is ringing.", 480);
@@ -749,7 +852,7 @@ Handshake synthesizeHandshake(const std::string& rawNumber, const CallOptions& o
     B.log(isp4.timeOf("MP", p4, kFs), A, "MP  upstream modulation parameters");
     B.log(cal4.timeOf("CP", cS2, baud), C, "CP  downstream constellation");
     B.log(isp4End, A, "E / B1d  entering data mode");
-    B.log(connectT, C, "CONNECT 50666/ARQ/V90/LAPM/V42BIS");
+    B.log(connectT, C, "CONNECT 50666/ARQ/V90/LAPM/V42BIS");  // also Handshake::result, below
     B.log(connectT + 0.001, N, "Down 50,666 bit/s V.90 | Up 31,200 bit/s V.34");
     B.log(connectT + 0.040, C,
           options.speakerAlwaysOn ? "Speaker stays on (ATM2). PPP starts." : "Speaker off (ATM1). PPP starts.");
@@ -765,41 +868,11 @@ Handshake synthesizeHandshake(const std::string& rawNumber, const CallOptions& o
                   "directions; that is the white noise in the spectrogram.",
             kColData);
     B.hs.connectTime = connectT;
+    B.hs.result = "CONNECT 50666/ARQ/V90/LAPM/V42BIS";
+    B.hs.resultTime = connectT;
 
     // ---- Mix the two directions through a telephone line ---------------------------------------
-    const size_t total = size_t(Builder::idx(endT));
-    B.net.resize(total, 0.0f);
-    B.caller.resize(total, 0.0f);
-    B.answer.resize(total, 0.0f);
-
-    auto hp1 = dsp::Biquad::highpass(kFs, 280, 0.54), hp2 = dsp::Biquad::highpass(kFs, 280, 1.31);
-    auto lp1 = dsp::Biquad::lowpass(kFs, 3450, 0.54), lp2 = dsp::Biquad::lowpass(kFs, 3450, 1.31);
-    dsp::Rng hiss(0xC0FFEE);
-    std::vector<float> line(total);
-    float peak = 1e-6f;
-    for (size_t i = 0; i < total; ++i) {
-        // The ISP side is digital: its signal reaches the line through a mu-law codec.
-        double x = B.net[i] + 0.72 * B.caller[i] + 0.85 * dsp::ulawRoundTrip(B.answer[i]) + 0.0005 * hiss.gauss();
-        x = lp2.process(lp1.process(hp2.process(hp1.process(x))));
-        line[i] = float(x);
-        peak = std::max(peak, std::abs(line[i]));
-    }
-    const float gain = 0.89f / peak;
-    for (float& v : line) v *= gain;
-
-    std::vector<float> speaker(line);
-    for (size_t i = 0; i < total && !options.speakerAlwaysOn; ++i) {
-        const double ts = double(i) / kFs;
-        speaker[i] *= float(1.0 - dsp::smoothStep((ts - connectT) / 0.040));
-    }
-
-    std::stable_sort(B.hs.log.begin(), B.hs.log.end(), [](const LogLine& a, const LogLine& b) { return a.t < b.t; });
-    std::stable_sort(B.hs.segments.begin(), B.hs.segments.end(),
-                     [](const Segment& a, const Segment& b) { return a.t0 < b.t0; });
-    B.hs.sampleRate = kFs;
-    B.hs.line = std::move(line);
-    B.hs.speaker = std::move(speaker);
-    return std::move(B.hs);
+    return finish(B, endT, options.speakerAlwaysOn ? -1.0 : connectT, 1e9f);
 }
 
 bool writeWav(const std::string& path, const std::vector<float>& samples, int rate) {

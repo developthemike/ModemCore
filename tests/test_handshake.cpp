@@ -326,6 +326,98 @@ TEST(connect_is_logged_once_the_final_phase_starts) {
     CHECK(connects == 1);
 }
 
+namespace {
+
+Handshake callWith(Scenario scenario) {
+    CallOptions o;
+    o.scenario = scenario;
+    return synthesizeHandshake("5550199", o);
+}
+
+// Checks every failed call shares: no ISP signals, a result code, a hang-up, tiled phases.
+void checkFailedCall(const Handshake& hs, const std::string& result) {
+    CHECK(!hs.connected());
+    CHECK(hs.result == result);
+    CHECK(hs.hangupTime > 0 && hs.hangupTime < hs.duration());
+    CHECK_NEAR(hs.resultTime, hs.hangupTime, 0);
+    CHECK(hs.speaker == hs.line);  // nothing to mute: the modem never reaches data mode
+    for (const Segment& s : hs.segments) CHECK(s.who != Party::Answer);
+    bool logged = false;
+    for (const LogLine& l : hs.log) logged = logged || (l.text == result && l.t == hs.resultTime);
+    CHECK(logged);
+    CHECK(!hs.phases.empty());
+    if (hs.phases.empty()) return;
+    CHECK(hs.phases.back().name == "HUNG UP");
+    CHECK_NEAR(hs.phases.front().t0, 0.0, 0);
+    CHECK_NEAR(hs.phases.back().t1, hs.duration(), 1.0 / hs.sampleRate);
+    for (size_t i = 1; i < hs.phases.size(); ++i) CHECK_NEAR(hs.phases[i].t0, hs.phases[i - 1].t1, 0);
+    // After the on-hook click the line is dead.
+    CHECK(toneAmp(hs.line, hs.sampleRate, hs.hangupTime + 0.2, hs.duration(), 440) < 0.002);
+}
+
+}  // namespace
+
+TEST(connected_call_reports_its_result) {
+    const Handshake& hs = defaultCall();
+    CHECK(hs.connected());
+    CHECK(hs.result.rfind("CONNECT ", 0) == 0);
+    CHECK_NEAR(hs.resultTime, hs.connectTime, 0);
+    CHECK(hs.hangupTime < 0);
+}
+
+TEST(busy_scenario_plays_busy_tone_then_hangs_up) {
+    const Handshake hs = callWith(Scenario::Busy);
+    checkFailedCall(hs, "BUSY");
+    CHECK(hs.duration() < defaultCall().duration());
+    int bursts = 0;
+    const Segment* prev = nullptr;
+    for (const Segment& s : hs.segments) {
+        if (s.name != "Busy") continue;
+        ++bursts;
+        CHECK_NEAR(s.t1 - s.t0, 0.5, 1e-9);
+        if (prev) CHECK_NEAR(s.t0 - prev->t0, 1.0, 1e-9);  // 0.5 s on, 0.5 s off
+        prev = &s;
+        CHECK(toneAmp(hs.line, hs.sampleRate, s.t0 + 0.05, s.t1 - 0.05, 480) > 0.05);
+        CHECK(toneAmp(hs.line, hs.sampleRate, s.t0 + 0.05, s.t1 - 0.05, 620) > 0.05);
+        CHECK(toneAmp(hs.line, hs.sampleRate, s.t0 + 0.05, s.t1 - 0.05, 440) < 0.01);
+        CHECK(toneAmp(hs.line, hs.sampleRate, s.t1 + 0.05, s.t1 + 0.45, 480) < 0.005);  // the gap is silent
+    }
+    CHECK(bursts == 4);
+    CHECK(findPhase(hs, "BUSY SIGNAL") != nullptr);
+}
+
+TEST(no_answer_scenario_rings_until_the_s7_timer_expires) {
+    const Handshake hs = callWith(Scenario::NoAnswer);
+    checkFailedCall(hs, "NO ANSWER");
+    CHECK(hs.log.front().text == "ATS7=20DT5550199");
+    const Segment* lastDigit = findSegment(hs, Party::Caller, "9", 1);
+    CHECK(lastDigit != nullptr);
+    if (lastDigit) CHECK_NEAR(hs.hangupTime - lastDigit->t1, 20.0, 1e-9);
+    int rings = 0;
+    const Segment* prev = nullptr;
+    for (const Segment& s : hs.segments) {
+        if (s.name != "Ringback") continue;
+        ++rings;
+        CHECK(s.t1 - s.t0 <= 2.0 + 1e-9 && s.t1 <= hs.hangupTime + 1e-9);
+        if (prev) {
+            CHECK_NEAR(prev->t1 - prev->t0, 2.0, 1e-9);  // 2 s on...
+            CHECK_NEAR(s.t0 - prev->t0, 6.0, 1e-9);      // ...4 s off
+            CHECK(toneAmp(hs.line, hs.sampleRate, prev->t1 + 0.1, s.t0 - 0.1, 440) < 0.005);
+        }
+        prev = &s;
+        CHECK(toneAmp(hs.line, hs.sampleRate, s.t0 + 0.05, s.t1 - 0.05, 440) > 0.05);
+        CHECK(toneAmp(hs.line, hs.sampleRate, s.t0 + 0.05, s.t1 - 0.05, 480) > 0.05);
+    }
+    CHECK(rings == 4);
+}
+
+TEST(dial_tone_is_equally_loud_in_every_scenario) {
+    auto level = [](const Handshake& hs) { return toneAmp(hs.line, hs.sampleRate, 0.3, 1.3, 440); };
+    const double connect = level(defaultCall());
+    CHECK_NEAR(level(callWith(Scenario::Busy)) / connect, 1.0, 0.1);
+    CHECK_NEAR(level(callWith(Scenario::NoAnswer)) / connect, 1.0, 0.1);
+}
+
 TEST(wav_writer_produces_a_valid_16_bit_mono_file) {
     const std::vector<float> samples = {0.0f, 0.5f, -0.5f, 1.0f, -1.0f, 2.0f, -2.0f};
     const std::string path = "modemcore_test_output.wav";

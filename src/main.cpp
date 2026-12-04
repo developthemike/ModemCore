@@ -462,6 +462,7 @@ void drawNow(const App& app, int fbH, float x, float y, float w, float h, double
     for (Party p : {Party::Caller, Party::Answer, Party::Network}) {
         const Segment* sg = activeSegment(hs, p, t);
         if (!sg && p == Party::Network) continue;
+        if (!sg && p == Party::Answer && !hs.connected()) continue;  // no modem ever answers this call
         Block b{p, sg, std::string(partyTag(p)) + ": " + (sg ? sg->name : ""), {}};
         b.lines = sg ? gfx::wrap(std::string(b.head.size(), '#') + "  " + sg->info, maxChars)
                      : std::vector<std::string>{std::string(b.head.size(), '#')};
@@ -494,7 +495,10 @@ void drawNow(const App& app, int fbH, float x, float y, float w, float h, double
                 if (b.sg) {
                     xx = gfx::text(xx, yy, b.sg->name, rgba(0xFFFFFF), ts);
                 } else {
-                    gfx::text(xx, yy, t >= hs.connectTime ? "sending data" : "listening", kFaint, ts);
+                    const char* idle = hs.connected() && t >= hs.connectTime ? "sending data"
+                                       : hs.hangupTime >= 0 && t >= hs.hangupTime ? "on-hook"
+                                                                                  : "listening";
+                    gfx::text(xx, yy, idle, kFaint, ts);
                 }
                 body = body.substr(std::min(body.size(), b.head.size()));
             }
@@ -570,11 +574,14 @@ void drawFrame(App& app, int W, int H, double t) {
     gfx::rect(0, 0, float(W), headH, kPanel);
     gfx::rect(0, headH - s, float(W), s, kBorder);
     const float hx = gfx::text(pad, pad - 2 * s, "56K DIAL-UP HANDSHAKE", kText, 3 * s);
-    const std::string subtitle = "ITU-T V.8 / V.34 / V.90  -  caller dials an ISP";
+    const std::string subtitle = hs.connected() ? "ITU-T V.8 / V.34 / V.90  -  caller dials an ISP"
+                                                : "caller dials an ISP  -  " + hs.result;
 
     const bool paused = app.player ? app.player->paused() : true;
     const bool ended = app.player && app.player->finished() && t >= D - 0.05;
-    std::string status = app.snapshot ? "SNAPSHOT" : ended ? "CONNECTED - END" : paused ? "PAUSED" : "PLAYING";
+    // "CONNECTED", "BUSY" or "NO ANSWER": the result code without its parameters.
+    const std::string outcome = hs.connected() ? "CONNECTED" : hs.result;
+    std::string status = app.snapshot ? "SNAPSHOT" : ended ? outcome + " - END" : paused ? "PAUSED" : "PLAYING";
     char clock[64];
     std::snprintf(clock, sizeof clock, "%05.2f / %05.2f s", t, D);
     const float cwid = gfx::textWidth(clock, ts), swid = gfx::textWidth(status, ts);
@@ -759,6 +766,7 @@ struct Options {
     std::string wav;
     bool mute = false, loop = false, speakerOn = false, noAudio = false, noGui = false;
     int volume = 100;  // percent
+    Scenario scenario = Scenario::Connect;
     double snapAt = -1;
     std::string snapFile;
     int width = 0, height = 0;
@@ -769,6 +777,7 @@ void usage(const char* argv0) {
         "Usage: %s [options]\n"
         "Synthesises, plays and visualises a 56K (V.90) dial-up modem handshake.\n\n"
         "  -n, --number DIGITS     number to dial (0-9 * # A-D; ',' pauses 2 s). Default 5550199\n"
+        "      --scenario NAME     how the call ends: connect (default), busy or no-answer\n"
         "  -w, --wav FILE          also write the speaker audio to a 16-bit WAV file\n"
         "  -s, --speaker-on        keep the speaker on after CONNECT (ATM2), so the data on the\n"
         "                          line is heard, and written by --wav, as well\n"
@@ -811,6 +820,20 @@ int parseArgs(int argc, char** argv, Options& o) {
             o.wav = v;
         } else if (a == "-m" || a == "--mute") {
             o.mute = true;
+        } else if (a == "--scenario") {
+            const char* v = value();
+            if (!v) return 2;
+            const std::string name = v;
+            if (name == "connect") {
+                o.scenario = Scenario::Connect;
+            } else if (name == "busy") {
+                o.scenario = Scenario::Busy;
+            } else if (name == "no-answer") {
+                o.scenario = Scenario::NoAnswer;
+            } else {
+                std::fprintf(stderr, "--scenario expects connect, busy or no-answer\n");
+                return 2;
+            }
         } else if (a == "-s" || a == "--speaker-on") {
             o.speakerOn = true;
         } else if (a == "-l" || a == "--loop") {
@@ -902,9 +925,10 @@ int main(int argc, char** argv) {
     App app;
     CallOptions call;
     call.speakerAlwaysOn = opt.speakerOn;
+    call.scenario = opt.scenario;
     app.hs = synthesizeHandshake(opt.number, call);
-    std::printf("%s: synthesised %.1f s of V.90 handshake (CONNECT at %.1f s).\n", app.hs.log.front().text.c_str(),
-                app.hs.duration(), app.hs.connectTime);
+    std::printf("%s: synthesised a %.1f s call (%s at %.1f s).\n", app.hs.log.front().text.c_str(),
+                app.hs.duration(), app.hs.connected() ? "CONNECT" : app.hs.result.c_str(), app.hs.resultTime);
     if (!opt.wav.empty()) {
         if (!writeWav(opt.wav, app.hs.speaker, app.hs.sampleRate)) {
             std::fprintf(stderr, "Could not write %s\n", opt.wav.c_str());

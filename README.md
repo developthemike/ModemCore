@@ -46,6 +46,8 @@ which are demodulated back out of the audio and compared with the octets shown i
 ./build/modem56k --loop --volume 40      # keep replaying, quieter
 ./build/modem56k --wav handshake.wav --no-gui   # export audio only
 ./build/modem56k --speaker-on            # ATM2: keep the speaker on after CONNECT
+./build/modem56k --scenario busy         # the line is engaged: busy tone, then BUSY
+./build/modem56k --scenario no-answer    # ringback until the S7 timer expires: NO ANSWER
 ./build/modem56k --snapshot 9.6 frame.png       # render one frame to PNG
 ```
 
@@ -86,6 +88,11 @@ Set `MODEM56K_AUDIO` to `coreaudio`, `pulse` or `alsa` to force an audio backend
 | Phase 3 | tone, hiss, buzzy stepped tones | PCM training from the ISP (Sd, TRN1d, Jd), V.34 upstream training (S, PP, TRN), DIL level sweep |
 | Phase 4 | hiss | Parameter exchange (MP, CP), then E/B1 and data mode |
 | Connected | silence | Speaker muted (ATM1). The spectrogram still shows the data on the line. `--speaker-on` (ATM2) lets you hear it |
+
+Not every call got that far. `--scenario busy` plays busy tone (480 + 620 Hz, 0.5 s on, 0.5 s
+off) until the modem reports `BUSY`. `--scenario no-answer` plays the ringback cadence (2 s on,
+4 s off) until the modem's S7 timer runs out and it reports `NO ANSWER`. S7 is set to 20 s
+there, rather than the usual 50 s, to keep the wait short.
 
 ## How accurate is it?
 
