@@ -203,6 +203,11 @@ TEST(number_punctuation_is_ignored_and_commas_pause) {
     CHECK(lower.line == upper.line);
     const Handshake paused = synthesizeHandshake("555,0199");
     CHECK_NEAR(paused.duration() - plain.duration(), 2.0, 1e-3);
+
+    CHECK(dialString("(555) 555-0199") == "5555550199");
+    CHECK(dialString("9,1*#abcd") == "9,1*#ABCD");
+    CHECK(dialString("hello!").empty());
+    CHECK(dashed.log.front().text == "ATDT5550199");  // the log shows what was dialed, not the raw text
 }
 
 TEST(answer_tone_is_2100_hz_with_reversals_every_450_ms) {

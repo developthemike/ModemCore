@@ -605,8 +605,8 @@ void drawFrame(App& app, int W, int H, double t) {
 
     // Live spectrogram
     gfx::text(x0, y, "LIVE SPECTROGRAM", kText, ts);
-    std::string liveSub = fmt("  last %.0f s, 0-4000 Hz, newest at right", app.liveSpan);
-    gfx::text(x0 + gfx::textWidth("LIVE SPECTROGRAM", ts), y, liveSub, kDim, ts);
+    const std::string liveSub = fmt("  last %.0f s, 0-4000 Hz, newest at right", app.liveSpan);
+    const float liveSubEnd = x0 + gfx::textWidth("LIVE SPECTROGRAM" + liveSub, ts);
     {
         float lx = x1;
         for (auto [p, name] : {std::pair{Party::Network, "LINE"}, std::pair{Party::Answer, "ISP"},
@@ -617,6 +617,8 @@ void drawFrame(App& app, int W, int H, double t) {
             gfx::rect(lx, y + 1 * s, 4 * ts, 4 * ts, partyColor(p));
             lx -= 4 * ts;
         }
+        // The subtitle gives way to the legend in a narrow window.
+        if (liveSubEnd < lx) gfx::text(x0 + gfx::textWidth("LIVE SPECTROGRAM", ts), y, liveSub, kDim, ts);
     }
     y += 11 * ts;
     // Everything below the live view has a fixed height except the bottom panels, which get
@@ -726,6 +728,9 @@ void onMouse(GLFWwindow* win, int button, int action, int) {
 // ---------------------------------------------------------------------------------------------
 // Command line
 // ---------------------------------------------------------------------------------------------
+// The layout needs about this much room (in units of the UI scale) before panels start to collide.
+constexpr int kMinWidth = 960, kMinHeight = 600;
+
 struct Options {
     std::string number = "5550199";
     std::string wav;
@@ -785,8 +790,9 @@ int parseArgs(int argc, char** argv, Options& o) {
         } else if (a == "--size") {
             const char* v = value();
             if (!v) return 2;
-            if (std::sscanf(v, "%dx%d", &o.width, &o.height) != 2 || o.width < 640 || o.height < 480) {
-                std::fprintf(stderr, "--size expects WxH, at least 640x480\n");
+            if (std::sscanf(v, "%dx%d", &o.width, &o.height) != 2 || o.width < kMinWidth ||
+                o.height < kMinHeight) {
+                std::fprintf(stderr, "--size expects WxH, at least %dx%d\n", kMinWidth, kMinHeight);
                 return 2;
             }
         } else if (a == "--snapshot") {
@@ -834,17 +840,15 @@ int main(int argc, char** argv) {
     Options opt;
     if (const int rc = parseArgs(argc, argv, opt); rc >= 0) return rc;
 
-    std::string digits;
-    for (char c : opt.number)
-        if (std::strchr("0123456789*#ABCDabcd", c)) digits += c;
-    if (digits.empty()) {
+    const std::string dial = dialString(opt.number);
+    if (dial.find_first_not_of(',') == std::string::npos) {
         std::fprintf(stderr, "The number must contain at least one DTMF digit (0-9 * # A-D).\n");
         return 2;
     }
 
     App app;
     app.hs = synthesizeHandshake(opt.number);
-    std::printf("ATDT%s: synthesised %.1f s of V.90 handshake (CONNECT at %.1f s).\n", opt.number.c_str(),
+    std::printf("ATDT%s: synthesised %.1f s of V.90 handshake (CONNECT at %.1f s).\n", dial.c_str(),
                 app.hs.duration(), app.hs.connectTime);
     if (!opt.wav.empty()) {
         if (!writeWav(opt.wav, app.hs.speaker, app.hs.sampleRate)) {
@@ -881,6 +885,15 @@ int main(int argc, char** argv) {
     app.spec.build(app.hs.line, app.hs.sampleRate);
 
     app.ui = uiScale(win);
+    {
+        // Size limits are in screen coordinates, which are not pixels on every platform.
+        int fw, fh, sw, sh;
+        glfwGetFramebufferSize(win, &fw, &fh);
+        glfwGetWindowSize(win, &sw, &sh);
+        const float toScreen = app.ui * float(std::max(1, sw)) / float(std::max(1, fw));
+        glfwSetWindowSizeLimits(win, int(kMinWidth * toScreen), int(kMinHeight * toScreen), GLFW_DONT_CARE,
+                                GLFW_DONT_CARE);
+    }
 
     if (app.snapshot) {
         int fw, fh;

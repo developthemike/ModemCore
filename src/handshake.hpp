@@ -43,8 +43,11 @@ struct Handshake {
     double duration() const { return double(line.size()) / sampleRate; }
 };
 
-// Builds the whole handshake. `number` may contain 0-9 * # A-D; ',' is a 2 s pause and
-// any other characters are ignored.
+// The part of `number` a modem would dial: 0-9 * # A-D (upper-cased) and ',' (a 2 s pause).
+// Anything else, such as the punctuation in "555-0199", is dropped.
+std::string dialString(const std::string& number);
+
+// Builds the whole handshake, dialing dialString(number).
 Handshake synthesizeHandshake(const std::string& number);
 
 // 16-bit mono PCM WAV.

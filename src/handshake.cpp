@@ -414,7 +414,20 @@ public:
 
 // ---------------------------------------------------------------------------------------------
 
-Handshake synthesizeHandshake(const std::string& number) {
+std::string dialString(const std::string& number) {
+    std::string out;
+    for (char ch : number) {
+        double lo, hi;
+        if (ch == ',')
+            out += ch;
+        else if (dtmfFreqs(ch, lo, hi))
+            out += char(std::toupper(static_cast<unsigned char>(ch)));
+    }
+    return out;
+}
+
+Handshake synthesizeHandshake(const std::string& rawNumber) {
+    const std::string number = dialString(rawNumber);
     Builder B;
     const Party N = Party::Network, C = Party::Caller, A = Party::Answer;
     const double oneWay = 0.012;  // one-way delay through the network + detector latency (s)
